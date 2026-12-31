@@ -5,9 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keycard Halls</title>
 <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 // Areas you can stand in: [minX, maxX, minZ, maxZ]
-const HALL=[-2.7,2.7,-11.7,1.7], SIDE=[-6.7,-2.4,-7.7,-4.3], END=[-2.7,2.7,-15.7,-11.3];
+const HALL=[-2.7,2.7,-11.7,1.7], SIDE=[-6.7,-2.4,-7.7,-4.3], END=[-2.7,2.7,-15.7,-11.3], CAVE=[2.4,6.7,-7.7,-4.3];
 
 AFRAME.registerComponent('game',{
   init(){
@@ -15,7 +16,7 @@ AFRAME.registerComponent('game',{
     this.rig=$('rig'); this.head=$('head'); this.card=$('card');
     this.door=$('door'); this.msg=$('msg');
     this.hands=[['lc','lh'],['rc','rh']].map(([c,h])=>({c:$(c),h:$(h),prev:new THREE.Vector3(),down:false}));
-    this.vy=0; this.hasCard=false; this.open=false; this.turned=false;
+    this.vy=0; this.setup(); this.hasCard=false; this.open=false; this.turned=false;
     $('rc').addEventListener('thumbstickmoved',e=>{
       const x=e.detail.x;
       if(Math.abs(x)<0.3){this.turned=false;return;}
@@ -29,7 +30,7 @@ AFRAME.registerComponent('game',{
     });
   },
   allowed(x,z){
-    const areas=this.open?[HALL,SIDE,END]:[HALL,SIDE];
+    const areas=this.open?[HALL,SIDE,CAVE,END]:[HALL,SIDE,CAVE];
     return areas.some(a=>x>=a[0]&&x<=a[1]&&z>=a[2]&&z<=a[3]);
   },
   tick(t,ms){
@@ -38,9 +39,9 @@ AFRAME.registerComponent('game',{
     let mx=0,mz=0,push=0,n=0;
     for(const hand of this.hands){
       // longer arms than real life, so you can reach the floor
-      const local=hand.c.object3D.position.clone().sub(head).multiplyScalar(1.5).add(head);
+      const local=hand.c.object3D.position.clone().sub(head).multiplyScalar(2).add(head);
       const world=local.clone().applyQuaternion(r.quaternion).add(r.position);
-      const down=world.y<0.15;
+      const down=world.y<0.3||hand.grip; // grip = pull yourself anywhere
       if(down&&hand.down){
         const d=local.clone().sub(hand.prev).applyQuaternion(r.quaternion);
         mx-=d.x; mz-=d.z; n++;
@@ -50,11 +51,20 @@ AFRAME.registerComponent('game',{
       world.y=Math.max(world.y,0.1);
       hand.h.object3D.position.copy(world);
       this.use(world);
+      this.press(hand,world);
     }
     if(n){
       this.vx=mx/n*1.3/dt; this.vz=mz/n*1.3/dt;
       if(push>0.4)this.vy=Math.min(push*0.8,3);
     } else if(r.position.y<=0){ this.vx=0; this.vz=0; }
+    const st=this.stick;
+    if(st&&Math.hypot(st.x,st.y)>0.2){
+      const q=this.head.object3D.quaternion.clone().premultiply(r.quaternion);
+      const f=new THREE.Vector3(st.x,0,st.y).applyQuaternion(q); f.y=0;
+      f.setLength(2*dt); const h=head.clone().applyQuaternion(r.quaternion);
+      if(this.allowed(r.position.x+h.x+f.x,r.position.z+h.z+f.z))r.position.add(f);
+    }
+    this.play(dt);
     this.vy-=9.8*dt;
     r.position.y=Math.max(0,r.position.y+this.vy*dt);
     if(r.position.y===0)this.vy=Math.max(this.vy,0);
@@ -67,6 +77,181 @@ AFRAME.registerComponent('game',{
 
     if(this.open&&this.door.object3D.position.y<4.6)this.door.object3D.position.y+=dt;
   },
+  setup(){
+    const scene=this.el;
+    this.make=(tag,attrs)=>{const e=document.createElement(tag);for(const k in attrs)e.setAttribute(k,attrs[k]);scene.appendChild(e);return e;};
+    this.buttons=[]; this.code=''; this.conns=[]; this.others={}; this.seen={}; this.goo=[];
+    this.mode='FREE'; this.coins=0; this.ore=0; this.safe=0; this.clock=0; this.sendT=0;
+    const btn=(label,x,y,z,color,fn)=>{
+      const rot='0 '+(x<0?90:-90)+' 0';
+      this.make('a-box',{position:`${x} ${y} ${z}`,width:0.1,height:0.24,depth:0.3,color});
+      this.make('a-text',{value:label,align:'center',position:`${x+(x<0?0.07:-0.07)} ${y} ${z}`,rotation:rot,width:1.6});
+      this.buttons.push({p:new THREE.Vector3(x,y,z),fn});
+    };
+    ['FREE','MONSTER','SIMON','PVP'].forEach((m,i)=>btn(m,2.9,1.1,0.9-i*0.55,'#7a3fb0',()=>this.pick(m)));
+    btn('HOST',-2.9,1.6,0.9,'#1f8a4c',()=>this.host());
+    for(let n=0;n<10;n++)btn(''+n,-2.9,1.3-Math.floor(n/5)*0.35,0.4-(n%5)*0.45,'#2b59c3',()=>this.type(n));
+    this.board=this.make('a-text',{value:'Friends: press HOST,\nor type their 4-digit code',align:'center',position:'-2.85 2.2 -0.4',rotation:'0 90 0',width:3});
+    this.coinText=this.make('a-text',{value:'Recycle scrap, then buy a pickaxe (3 coins)',align:'center',position:'5 2 -7.9',width:3});
+    this.oreBox=this.make('a-dodecahedron',{position:'6 0.8 -5',radius:0.25,color:'#4fd1ff'});
+    this.grinder=this.make('a-cylinder',{position:'5 0.8 -7',radius:0.35,height:0.2,color:'#aaa',rotation:'90 0 0',animation:'property:rotation;to:90 360 0;loop:true;dur:800;easing:linear'});
+    this.scrap=['2 0.5 -2','-2 0.5 -9','2 0.5 -10'].map(position=>this.make('a-box',{position,width:0.25,height:0.18,depth:0.25,color:'#b5651d'}));
+    this.make('a-text',{value:'RECYCLER / SHOP',align:'center',position:'5 1.4 -7.8',width:2.5});
+    this.monster=this.make('a-box',{position:'0 0.8 -10',width:0.8,height:1.6,depth:0.8,color:'#8b0000',visible:false});
+    for(const x of [-0.2,0.2]){const e=document.createElement('a-sphere');e.setAttribute('radius',0.1);e.setAttribute('color','#ff0');e.setAttribute('position',`${x} 0.5 0.4`);this.monster.appendChild(e);}
+    const g=id=>document.getElementById(id);
+    g('lc').addEventListener('thumbstickmoved',e=>this.stick=e.detail);
+    ['lc','rc'].forEach((id,i)=>{
+      g(id).addEventListener('gripdown',()=>this.hands[i].grip=true);
+      g(id).addEventListener('gripup',()=>this.hands[i].grip=false);
+    });
+  },
+  press(hand,p){
+    const b=this.buttons.find(b=>p.distanceTo(b.p)<0.2);
+    if(b&&hand.on!==b)b.fn();
+    hand.on=b;
+  },
+  makeAxe(){
+    const axe=this.make('a-entity',{});
+    for(const [w,h,y,color] of [[0.05,0.4,0.1,'#8b5a2b'],[0.35,0.07,0.3,'#bbb']]){
+      const e=document.createElement('a-box');
+      for(const [k,v] of Object.entries({width:w,height:h,depth:0.05,color,position:'0 '+y+' 0'}))e.setAttribute(k,v);
+      axe.appendChild(e);
+    }
+    return axe;
+  },
+  info(t){this.board.setAttribute('value',t);},
+  host(){
+    if(this.peer)return;
+    const code=''+Math.floor(1000+Math.random()*9000);
+    this.peer=new Peer('keyhalls-'+code); this.isHost=true;
+    this.info('Starting...');
+    this.peer.on('open',()=>this.info('Your code: '+code));
+    this.peer.on('connection',c=>{
+      this.conns.push(c); c.on('open',()=>{if(this.open)c.send({open:1});});
+      c.on('data',d=>{
+        if(d.p){this.seen[c.peer]={p:d.p,t:Date.now()};}
+        if(d.mode)this.pick(d.mode);
+        if(d.open){this.open=true;this.send({open:1});}
+      });
+      c.on('close',()=>this.conns=this.conns.filter(x=>x!==c));
+    });
+    this.peer.on('error',()=>{this.peer=null;this.info('Error. Press HOST again');});
+  },
+  type(n){
+    if(this.peer)return;
+    this.code+=n; this.info('Code: '+this.code);
+    if(this.code.length<4)return;
+    const code=this.code; this.code=''; this.peer=new Peer(); this.info('Joining '+code+'...');
+    const fail=()=>{this.peer.destroy();this.peer=null;this.conns=[];this.info('Could not join. Try again');};
+    this.peer.on('error',fail);
+    this.peer.on('open',()=>{
+      const c=this.peer.connect('keyhalls-'+code);
+      c.on('open',()=>{this.conns=[c];this.info('Joined '+code);});
+      c.on('close',fail);
+      c.on('data',d=>{
+        if(d.all){for(const id in d.all)if(id!==this.peer.id)this.seen[id]={p:d.all[id],t:Date.now()};
+          this.mode=d.mode;this.monster.setAttribute('visible',d.mode==='MONSTER');this.monster.object3D.position.fromArray(d.m);}
+        if(d.say)this.say(d.say);
+        if(d.simon)this.simon=d.simon;
+        if(d.open)this.open=true;
+      });
+    });
+  },
+  send(d){for(const c of this.conns)if(c.open)c.send(d);},
+  pick(m){
+    if(this.peer&&!this.isHost){this.send({mode:m});return;}
+    this.mode=m; this.clock=0; this.simon=null;
+    this.monster.object3D.position.set(0,0.8,-10);
+    this.monster.setAttribute('visible',m==='MONSTER');
+    this.tell('Mode: '+m);
+  },
+  tell(t){this.say(t);this.send({say:t});},
+  pop(p){
+    if(this.safe>0)return;
+    this.safe=3;
+    for(let i=0;i<16;i++){
+      const e=this.make('a-sphere',{radius:0.08,color:i%3?'#d0102a':'#ff5ca8',position:`${p.x} ${p.y} ${p.z}`});
+      this.goo.push({e,life:1.5,v:new THREE.Vector3(Math.random()*3-1.5,Math.random()*3,Math.random()*3-1.5)});
+    }
+    this.rig.object3D.position.set(0,0,0); this.vx=this.vy=this.vz=0;
+    this.say('SPLAT! You popped.');
+  },
+  play(dt){
+    const r=this.rig.object3D, me=this.head.object3D.position.clone().applyQuaternion(r.quaternion).add(r.position);
+    const [a,b]=this.hands.map(h=>h.h.object3D.position);
+    this.safe-=dt;
+    for(const g of this.goo){g.life-=dt;g.v.y-=6*dt;g.e.object3D.position.addScaledVector(g.v,dt);if(g.life<0)g.e.remove();}
+    this.goo=this.goo.filter(g=>g.life>0);
+    // scrap -> coins -> pickaxe -> mine -> recycle
+    const show=()=>this.coinText.setAttribute('value',`Coins: ${this.coins}  ${this.axe?'Mine the blue rock':'Pickaxe costs 3. Recycle scrap!'}`);
+    const rec=this.grinder.object3D.position, rock=this.oreBox.object3D.position;
+    const near=(o,d)=>a.distanceTo(o)<d||b.distanceTo(o)<d;
+    if(!this.ore){
+      const sc=this.scrap.find(e=>e.object3D.visible&&near(e.object3D.position,0.4));
+      if(sc){sc.object3D.visible=false;this.ore=1;this.from=sc;this.say('Scrap! Take it to the recycler.');}
+    }
+    const atRec=near(rec,0.5);
+    if(atRec&&this.ore){this.coins+=this.ore;this.ore=0;const f=this.from;if(f)setTimeout(()=>f.object3D.visible=true,8000);this.from=null;show();}
+    else if(atRec&&!this.wasRec&&!this.axe&&this.coins>=3){this.coins-=3;this.axe=this.makeAxe();this.say('You bought a pickaxe!');show();}
+    this.wasRec=atRec;
+    if(this.axe){
+      this.axe.object3D.position.copy(b);
+      const tip=b.clone(); tip.y+=0.25;
+      const hit=tip.distanceTo(rock)<0.4||b.distanceTo(rock)<0.4;
+      if(hit&&!this.wasHit&&!this.ore){
+        this.hits=(this.hits||0)+1;this.say('Clink! '+this.hits+'/3');
+        if(this.hits===3){this.hits=0;this.ore=2;this.say('Ore mined! Recycle it for 2 coins.');}
+      }
+      this.wasHit=hit;
+    }
+    // other players
+    for(const id in this.seen){
+      const s=this.seen[id];
+      if(!this.others[id])this.others[id]=[0.2,0.12,0.12].map(radius=>this.make('a-sphere',{radius,color:'#e08a2e'}));
+      const old=Date.now()-s.t>3000;
+      this.others[id].forEach((e,i)=>{e.object3D.position.fromArray(s.p,i*3);e.object3D.visible=!old;
+        if(i&&!old&&this.mode==='PVP'&&e.object3D.position.distanceTo(me)<0.3)this.pop(me);});
+    }
+    const host=!this.peer||this.isHost;
+    if(this.mode==='MONSTER'){
+      const m=this.monster.object3D.position;
+      if(host){
+        const targets=[me,...Object.values(this.seen).filter(s=>Date.now()-s.t<3000).map(s=>new THREE.Vector3().fromArray(s.p))];
+        targets.sort((u,v)=>u.distanceTo(m)-v.distanceTo(m));
+        const d=targets[0].clone().sub(m); d.y=0;
+        this.monster.object3D.rotation.y=Math.atan2(d.x,d.z);
+        m.addScaledVector(d.normalize(),1.1*dt);
+      }
+      if(Math.hypot(me.x-m.x,me.z-m.z)<0.6){this.pop(me);if(host)m.set(0,0.8,-10);}
+    }
+    if(this.mode==='SIMON'&&host){
+      this.clock-=dt;
+      if(this.clock<0){
+        this.clock=7;
+        const s={move:Math.floor(Math.random()*3),real:Math.random()<0.7};
+        this.simon={...s}; this.send({simon:s});
+        this.tell((s.real?'Simon says: ':'')+['HANDS UP','TOUCH THE FLOOR','CLAP'][s.move]);
+      }
+    }
+    const s=this.simon;
+    if(s&&this.mode==='SIMON'){
+      if(s.left===undefined){s.left=4;s.did=false;}
+      s.left-=dt;
+      s.did=s.did||[a.y>me.y+0.1&&b.y>me.y+0.1, a.y<0.3||b.y<0.3, a.distanceTo(b)<0.25][s.move];
+      if(s.left<0){this.simon=null;if(s.did!==s.real)this.pop(me);else this.say('Good!');}
+    }
+    this.sendT-=dt;
+    if(this.sendT<0&&this.conns.length){
+      this.sendT=0.07;
+      const p=[me,a,b].flatMap(v=>v.toArray());
+      if(this.isHost){
+        const all={[this.peer.id]:p};
+        for(const id in this.seen)all[id]=this.seen[id].p;
+        this.send({all,mode:this.mode,m:this.monster.object3D.position.toArray()});
+      } else this.send({p});
+    }
+  },
   use(p){
     if(!this.hasCard&&p.distanceTo(this.card.object3D.position)<0.35){
       this.hasCard=true; this.card.setAttribute('visible',false);
@@ -76,7 +261,7 @@ AFRAME.registerComponent('game',{
     if(!this.open&&p.distanceTo(reader.object3D.position)<0.4){
       if(this.hasCard){
         this.open=true; reader.setAttribute('color','#3f6');
-        this.say('Door open!');
+        this.say('Door open!'); this.send({open:1});
       } else this.say('Locked.\nFind the keycard.');
     }
   },
@@ -91,9 +276,13 @@ AFRAME.registerComponent('game',{
   <a-entity light="type:point;intensity:12;distance:14" position="0 3.5 -10"></a-entity>
   <a-entity light="type:point;intensity:8;distance:8;color:#fc6" position="-5 2.5 -6"></a-entity>
 
-  <a-plane rotation="-90 0 0" position="-2 0 -7" width="12" height="20" color="#4a3f35"></a-plane>
+  <a-plane rotation="-90 0 0" position="0 0 -7" width="15" height="20" color="#4a3f35"></a-plane>
   <!-- hall walls -->
-  <a-box position="3.1 2 -7" width="0.2" height="4" depth="18.4" color="#56708a"></a-box>
+  <a-box position="3.1 2 -1" width="0.2" height="4" depth="6" color="#56708a"></a-box>
+  <a-box position="3.1 2 -12" width="0.2" height="4" depth="8" color="#56708a"></a-box>
+  <a-box position="7.1 2 -6" width="0.2" height="4" depth="4.4" color="#555"></a-box>
+  <a-box position="5.1 2 -8.1" width="4" height="4" depth="0.2" color="#555"></a-box>
+  <a-box position="5.1 2 -3.9" width="4" height="4" depth="0.2" color="#555"></a-box>
   <a-box position="-3.1 2 -1" width="0.2" height="4" depth="6" color="#56708a"></a-box>
   <a-box position="-3.1 2 -12" width="0.2" height="4" depth="8" color="#56708a"></a-box>
   <a-box position="0 2 2.1" width="6" height="4" depth="0.2" color="#46607a"></a-box>
@@ -109,7 +298,7 @@ AFRAME.registerComponent('game',{
   <a-box id="door" position="0 2 -12" width="6" height="4" depth="0.15" color="#99a"></a-box>
   <a-box id="reader" position="1.6 1 -11.85" width="0.3" height="0.4" depth="0.12" color="#e33"></a-box>
 
-  <a-text id="msg" value="Slap the floor and pull back to move.\nFind the keycard!" align="center" position="0 2.2 -3" width="4"></a-text>
+  <a-text id="msg" value="Grip + pull to move, or use left stick.\nFind the keycard!" align="center" position="0 2.2 -3" width="4"></a-text>
   <a-text value="You escaped level 1!" align="center" position="0 2 -15.9" width="6"></a-text>
 
   <a-sphere id="lh" radius="0.12" color="#6b4226"></a-sphere>
