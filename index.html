@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keycard Halls</title>
+<script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+<script>
+// Areas you can stand in: [minX, maxX, minZ, maxZ]
+const HALL=[-2.7,2.7,-11.7,1.7], SIDE=[-6.7,-2.4,-7.7,-4.3], END=[-2.7,2.7,-15.7,-11.3];
+
+AFRAME.registerComponent('game',{
+  init(){
+    const $=id=>document.getElementById(id);
+    this.rig=$('rig'); this.head=$('head'); this.card=$('card');
+    this.door=$('door'); this.msg=$('msg');
+    this.hands=[['lc','lh'],['rc','rh']].map(([c,h])=>({c:$(c),h:$(h),prev:new THREE.Vector3(),down:false}));
+    this.vy=0; this.hasCard=false; this.open=false; this.turned=false;
+    $('rc').addEventListener('thumbstickmoved',e=>{
+      const x=e.detail.x;
+      if(Math.abs(x)<0.3){this.turned=false;return;}
+      if(this.turned||Math.abs(x)<0.7)return;
+      this.turned=true;
+      const r=this.rig.object3D, head=this.head.object3D.position;
+      const before=head.clone().applyQuaternion(r.quaternion);
+      r.rotation.y-=Math.sign(x)*Math.PI/6;
+      const after=head.clone().applyQuaternion(r.quaternion);
+      r.position.x+=before.x-after.x; r.position.z+=before.z-after.z;
+    });
+  },
+  allowed(x,z){
+    const areas=this.open?[HALL,SIDE,END]:[HALL,SIDE];
+    return areas.some(a=>x>=a[0]&&x<=a[1]&&z>=a[2]&&z<=a[3]);
+  },
+  tick(t,ms){
+    const dt=Math.min(ms,50)/1000; if(!dt)return;
+    const r=this.rig.object3D, head=this.head.object3D.position;
+    let mx=0,mz=0,push=0,n=0;
+    for(const hand of this.hands){
+      // longer arms than real life, so you can reach the floor
+      const local=hand.c.object3D.position.clone().sub(head).multiplyScalar(1.5).add(head);
+      const world=local.clone().applyQuaternion(r.quaternion).add(r.position);
+      const down=world.y<0.15;
+      if(down&&hand.down){
+        const d=local.clone().sub(hand.prev).applyQuaternion(r.quaternion);
+        mx-=d.x; mz-=d.z; n++;
+        push=Math.max(push,-d.y/dt);
+      }
+      hand.down=down; hand.prev.copy(local);
+      world.y=Math.max(world.y,0.1);
+      hand.h.object3D.position.copy(world);
+      this.use(world);
+    }
+    if(n){
+      this.vx=mx/n*1.3/dt; this.vz=mz/n*1.3/dt;
+      if(push>0.4)this.vy=Math.min(push*0.8,3);
+    } else if(r.position.y<=0){ this.vx=0; this.vz=0; }
+    this.vy-=9.8*dt;
+    r.position.y=Math.max(0,r.position.y+this.vy*dt);
+    if(r.position.y===0)this.vy=Math.max(this.vy,0);
+
+    const off=head.clone().applyQuaternion(r.quaternion);
+    const x=r.position.x+off.x, z=r.position.z+off.z;
+    const dx=(this.vx||0)*dt, dz=(this.vz||0)*dt;
+    if(this.allowed(x+dx,z))r.position.x+=dx;
+    if(this.allowed(x,z+dz))r.position.z+=dz;
+
+    if(this.open&&this.door.object3D.position.y<4.6)this.door.object3D.position.y+=dt;
+  },
+  use(p){
+    if(!this.hasCard&&p.distanceTo(this.card.object3D.position)<0.35){
+      this.hasCard=true; this.card.setAttribute('visible',false);
+      this.say('You got the keycard!\nTouch the red box by the door.');
+    }
+    const reader=document.getElementById('reader');
+    if(!this.open&&p.distanceTo(reader.object3D.position)<0.4){
+      if(this.hasCard){
+        this.open=true; reader.setAttribute('color','#3f6');
+        this.say('Door open!');
+      } else this.say('Locked.\nFind the keycard.');
+    }
+  },
+  say(text){this.msg.setAttribute('value',text);}
+});
+</script>
+</head>
+<body>
+<a-scene game background="color:#0b1020">
+  <a-entity light="type:ambient;intensity:0.6"></a-entity>
+  <a-entity light="type:point;intensity:12;distance:14" position="0 3.5 -3"></a-entity>
+  <a-entity light="type:point;intensity:12;distance:14" position="0 3.5 -10"></a-entity>
+  <a-entity light="type:point;intensity:8;distance:8;color:#fc6" position="-5 2.5 -6"></a-entity>
+
+  <a-plane rotation="-90 0 0" position="-2 0 -7" width="12" height="20" color="#4a3f35"></a-plane>
+  <!-- hall walls -->
+  <a-box position="3.1 2 -7" width="0.2" height="4" depth="18.4" color="#56708a"></a-box>
+  <a-box position="-3.1 2 -1" width="0.2" height="4" depth="6" color="#56708a"></a-box>
+  <a-box position="-3.1 2 -12" width="0.2" height="4" depth="8" color="#56708a"></a-box>
+  <a-box position="0 2 2.1" width="6" height="4" depth="0.2" color="#46607a"></a-box>
+  <a-box position="0 2 -16.1" width="6" height="4" depth="0.2" color="#2e8b57"></a-box>
+  <!-- keycard room -->
+  <a-box position="-7.1 2 -6" width="0.2" height="4" depth="4.4" color="#8a5a44"></a-box>
+  <a-box position="-5.1 2 -8.1" width="4" height="4" depth="0.2" color="#8a5a44"></a-box>
+  <a-box position="-5.1 2 -3.9" width="4" height="4" depth="0.2" color="#8a5a44"></a-box>
+  <a-box position="-6 0.3 -6" width="0.8" height="0.6" depth="0.8" color="#a9743b"></a-box>
+  <a-box id="card" position="-6 0.85 -6" width="0.3" height="0.2" depth="0.03" color="#ffd400"
+    animation="property:rotation;to:0 360 0;loop:true;dur:3000;easing:linear"></a-box>
+  <!-- door -->
+  <a-box id="door" position="0 2 -12" width="6" height="4" depth="0.15" color="#99a"></a-box>
+  <a-box id="reader" position="1.6 1 -11.85" width="0.3" height="0.4" depth="0.12" color="#e33"></a-box>
+
+  <a-text id="msg" value="Slap the floor and pull back to move.\nFind the keycard!" align="center" position="0 2.2 -3" width="4"></a-text>
+  <a-text value="You escaped level 1!" align="center" position="0 2 -15.9" width="6"></a-text>
+
+  <a-sphere id="lh" radius="0.12" color="#6b4226"></a-sphere>
+  <a-sphere id="rh" radius="0.12" color="#6b4226"></a-sphere>
+  <a-entity id="rig">
+    <a-camera id="head" position="0 1.6 0" wasd-controls="enabled:false"></a-camera>
+    <a-entity id="lc" meta-touch-controls="hand:left;model:false"></a-entity>
+    <a-entity id="rc" meta-touch-controls="hand:right;model:false"></a-entity>
+  </a-entity>
+</a-scene>
+</body>
+</html>
